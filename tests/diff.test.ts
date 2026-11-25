@@ -131,3 +131,40 @@ test("the base commit's scan is kept, used only for the same commit and scanner 
     expect(after[0]).not.toBe(name);
   } finally { await rm(directory, { recursive: true, force: true }); }
 }, 60_000);
+
+test("a new import direction over a declared pair is reviewed from the box that imports; the declared direction, a newly backed pair and types are not", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pathlight-diff-direction-"));
+  try {
+    await mkdir(join(directory, "src"), { recursive: true });
+    await writeFile(join(directory, "likec4.config.json"), JSON.stringify({ name: "d" }));
+    await writeFile(join(directory, "model.c4"), model);
+    await writeFile(mappingIn(directory), JSON.stringify({ version: 1, project: "d", mappings: [
+      { glob: "src/a*.ts", element: "a" }, { glob: "src/b*.ts", element: "b" }, { glob: "src/c.ts", element: "c" }] }));
+    // At the base a imports b (backs a -> b); b -> c has no import.
+    await writeFile(join(directory, "src/a.ts"), "import { b } from './b';\nexport const a = b;\n");
+    await writeFile(join(directory, "src/a2.ts"), "export const a2 = 1;\n");
+    await writeFile(join(directory, "src/b.ts"), "export const b = 1;\n");
+    await writeFile(join(directory, "src/b2.ts"), "export const b2 = 1;\n");
+    await writeFile(join(directory, "src/c.ts"), "export const c = 1;\n");
+    await run("git", ["-C", directory, "init", "-q"]);
+    await git(directory, "add", "-A"); await git(directory, "commit", "-q", "-m", "base");
+    const now = () => Effect.runPromise(diffWorkspace(directory));
+
+    // A second import in the declared direction is no news.
+    await writeFile(join(directory, "src/a2.ts"), "import { b } from './b';\nexport const a2 = b;\n");
+    expect((await now()).undeclared).toEqual([]);
+    // An import of types only the other way is not a dependency to review.
+    await writeFile(join(directory, "src/b2.ts"), "import type { a2 } from './a2';\nexport const b2 = 1 as unknown as typeof a2;\n");
+    expect((await now()).undeclared).toEqual([]);
+    // Code the other way is: b imports a, and the model only has a -> b.
+    await writeFile(join(directory, "src/b.ts"), "import { a2 } from './a2';\nexport const b = a2;\n");
+    const turned = await now();
+    expect(turned.undeclared).toEqual([{ source: "b", target: "a", imports: 1, example: { from: "src/b.ts", line: 1, to: "src/a2.ts" } }]);
+    expect(turned.relationships).toEqual([]);
+    // b -> c had no import at the base: c importing b backs it now, reported once, as added.
+    await writeFile(join(directory, "src/c.ts"), "import { b } from './b';\nexport const c = b;\n");
+    const added = await now();
+    expect(added.relationships).toEqual([{ source: "b", target: "c", change: "added" }]);
+    expect(added.undeclared.map(item => `${item.source}>${item.target}`)).toEqual(["b>a"]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}, 60_000);

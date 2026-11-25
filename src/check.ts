@@ -121,6 +121,9 @@ export function compareImports(config: ActivityConfig, scan: Pick<Scan, "files" 
   // lead to the resource's id (any SQL use to a SQL database, whatever engine the box is named after).
   const programAt = new Map((config.programs ?? []).map(item => [item.element, programs.find(found => found.source === item.source && found.name === item.name)] as const));
   const reaches = (use: { resource: string }, resource: { resource?: string }) => resource.resource !== undefined && (use.resource === resource.resource || (use.resource === "sql" && isSqlResource(resource.resource)));
+  // For `diff` only, never printed by `check`: per declared pair between files, the imports that carry code each way, so a direction the code
+  // gains over a relationship the other way can be reviewed like a new dependency.
+  const carried = new Map<string, { same: Scan["imports"][number][]; opposite: Scan["imports"][number][] }>();
   const relationships = declared.map(({ source, target, title }) => {
     const resource = resourceOf.get(target) ?? resourceOf.get(source);
     if (resource && programAt.has(source) && resourceOf.has(target)) {
@@ -137,6 +140,7 @@ export function compareImports(config: ActivityConfig, scan: Pick<Scan, "files" 
     const from = filesWithin(source), to = filesWithin(target);
     if (!from.size || !to.size) return { source, target, title, status: "unverifiable" as const, direction: "none" as const, imports: 0, examples: [] };
     const forward = edgesBetween(from, to), backward = edgesBetween(to, from);
+    carried.set(`${source}\0${target}`, { same: forward.filter(carriesCode), opposite: backward.filter(carriesCode) });
     const direction = forward.length && backward.length ? "both" as const : forward.length ? "same" as const : backward.length ? "opposite" as const : "none" as const;
     return { source, target, title, status: direction === "none" ? "unsupported" as const : "supported" as const, direction, imports: forward.length + backward.length,
       examples: [...forward, ...backward].slice(0, 3).map(example) };
@@ -176,7 +180,7 @@ export function compareImports(config: ActivityConfig, scan: Pick<Scan, "files" 
   });
   const undeclared = [...pairs.values()].sort((a, b) => order(a.source, b.source) || order(a.target, b.target))
     .map(({ source, target, edges }) => ({ source, target, imports: edges.length, examples: edges.slice(0, 3).map(example) }));
-  return { direct, claimed, unmatched, filesWithin, ignoredPath, relationships, undeclared, sharedImports, resources };
+  return { direct, claimed, unmatched, filesWithin, ignoredPath, relationships, undeclared, sharedImports, resources, carried };
 }
 
 /** `given`: a scan and file list already made of this workspace (`pathlight refresh` scans once for check, the redraw and diff). */

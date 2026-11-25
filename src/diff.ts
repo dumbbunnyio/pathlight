@@ -85,6 +85,24 @@ export const diffWorkspace = Effect.fn("Diff.workspace")(function* (workspace: s
   const hadUndeclared = new Set(before.undeclared.map(key));
   const undeclared = now.undeclared.filter(item => !hadUndeclared.has(key(item))).map(({ source, target, imports, examples }) =>
     ({ source, target, imports, ...(examples[0] ? { example: { from: examples[0].from, line: examples[0].line, to: examples[0].to } } : {}) }));
+  // A declared pair that the code now uses in a direction it did not at the base, where the model has no relationship that way: reviewed like a new
+  // dependency, from the box that imports. A relationship with no import at the base is `added` above and is not reported twice.
+  const within = (element: string, ancestor: string) => element === ancestor || element.startsWith(`${ancestor}.`);
+  const declaredWay = (from: string, to: string) => declared.some(item => within(from, item.source) && within(to, item.target));
+  const turned = new Map<string, Diff["undeclared"][number]>();
+  for (const item of now.relationships) {
+    const was = before.carried.get(key(item)), is = now.carried.get(key(item));
+    if (!was || !is || !wasSupported.get(key(item))) continue;
+    for (const [way, from, to] of [["same", item.source, item.target], ["opposite", item.target, item.source]] as const) {
+      const edges = is[way];
+      if (!edges.length || was[way].length || declaredWay(from, to)) continue;
+      turned.set(`${from}\0${to}`, { source: from, target: to, imports: edges.length, example: { from: edges[0]!.from, line: edges[0]!.line, to: edges[0]!.to } });
+    }
+  }
+  // Nested relationships can report one import twice (`a -> b` and `a.x -> b`); the most specific pair is kept.
+  const reversed = [...turned.values()].filter(item => ![...turned.values()].some(other => other !== item && within(other.source, item.source) && within(other.target, item.target)));
+  undeclared.push(...reversed);
+  undeclared.sort((a, b) => order(a.source, b.source) || order(a.target, b.target));
   return Diff.make({ version: 1, basis: "static", base, sha, time: Date.now(),
     relationships: relationships.sort((a, b) => order(a.source, b.source) || order(a.target, b.target)).slice(0, 4096), undeclared: undeclared.slice(0, 4096) });
 }, Effect.scoped);
