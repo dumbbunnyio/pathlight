@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Effect } from "effect";
 import { checkWorkspace, formatCheck } from "../src/check";
-import { listViews } from "../src/catalog";
-import { draftWorkspace } from "../src/draft";
+import { acquireModel, listViews } from "../src/catalog";
+import { crowdedAbove, draftWorkspace } from "../src/draft";
 import { chartFacts, composeFacts, programsOf, entryFor, envNames, imageResource, isInfraFile, resourceKinds, resourcesOf, templateFacts, terraformFacts, valuesFacts, withInfra } from "../src/resources";
 import table from "../src/resources/imports.json";
 import { startWebServer } from "../src/web/server";
@@ -400,6 +400,70 @@ test("past the cap the users of a resource are drawn by the image they run, and 
     expect(model).not.toContain("postgresql_users");
     const views = (await Effect.runPromise(listViews(directory))).views.map(view => String(view.id));
     expect(views).toContain("redis_users");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
+
+// The crowded overview (Phase 7r, decision 2): three code boxes and `count` resources. api uses every one, jobs the first ten, web the first five.
+const crowd = ["drizzle-orm", "mongodb", "redis", "memjs", "amqplib", "kafkajs", "nats", "minio", "aws-sdk", "meilisearch", "typesense", "algoliasearch",
+  "nodemailer", "postmark", "resend", "mailgun.js", "passport-google-oauth2", "passport-slack-oauth2", "passport-github2"];
+const crowded = (count: number) => {
+  const imports = (names: readonly string[]) => `${names.map((name, index) => `import p${index} from "${name}";`).join("\n")}\nexport const all = [${names.map((_, index) => `p${index}`).join(", ")}];\n`;
+  // Four more files a folder, so each is its own box rather than one of "small folders".
+  const more = Object.fromEntries(["api", "jobs", "web"].flatMap(folder => [1, 2, 3, 4].map(n => [`src/${folder}/f${n}.ts`, `export const f${n} = ${n};\n`])));
+  return { "package.json": JSON.stringify({ name: "crowd" }), ...more, "src/api/clients.ts": imports(crowd.slice(0, count)), "src/jobs/run.ts": imports(crowd.slice(0, 10)), "src/web/page.ts": imports(crowd.slice(0, 5)) };
+};
+/** Each view's boxes, and the resources a person reaches from the overview by Enter (each card's `navigateTo`, followed view to view). */
+const overviewReach = (directory: string) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+  const { project } = JSON.parse(yield* Effect.promise(() => readFile(join(directory, ".pathlight", "pathlight.activity.json"), "utf8"))) as { project: string };
+  const source = yield* acquireModel(directory);
+  const model = yield* Effect.promise(() => source.computedModel(project as never));
+  const views = new Map([...model.views()].map(view => [String(view.id), view.$view.nodes.map(node => ({ id: String(node.id), to: node.navigateTo ? String(node.navigateTo) : undefined }))] as const));
+  const seen = new Set<string>(), queue = ["index"], reached = new Set<string>();
+  while (queue.length) {
+    const id = queue.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const node of views.get(id) ?? []) { reached.add(node.id); if (node.to) queue.push(node.to); }
+  }
+  return { index: views.get("index")!.length, reached };
+})));
+
+test("past the cap the overview keeps the resources most boxes use and folds the rest into one box that opens every resource", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pathlight-fold-"));
+  try {
+    await write(directory, crowded(19));
+    await Effect.runPromise(draftWorkspace(directory));
+    const mapping = JSON.parse(await readFile(join(directory, ".pathlight", "pathlight.activity.json"), "utf8")) as { resources: { element: string }[] };
+    const resources = mapping.resources.map(item => item.element);
+    expect(resources.length).toBe(19);
+    const folded = resources.filter(id => id.startsWith("more_resources."));
+    // 3 code boxes, 16 resources and the fold make 20: the 3 folded are among those only api uses.
+    expect(folded.length).toBe(3);
+    const onlyApi = new Set(crowd.slice(10));
+    const model = await readFile(join(directory, ".pathlight", "pathlight.model.c4"), "utf8");
+    for (const id of folded) expect([...onlyApi].some(name => model.includes(`${id.split(".")[1]} = resource`) && model.includes(`api -> ${id} '${name}'`))).toBe(true);
+    const reach = await overviewReach(directory);
+    expect(reach.index).toBeLessThanOrEqual(crowdedAbove);
+    for (const id of resources) expect(reach.reached.has(id)).toBe(true);
+    // check still judges every arrow, folded or not, by the packages.
+    const check = await Effect.runPromise(checkWorkspace(directory));
+    expect(check.summary).toMatchObject({ unsupported: 0, undeclared: 0, unusedResources: 0 });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("at the cap exactly the overview draws every resource and nothing is folded", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pathlight-fold-cap-"));
+  try {
+    await write(directory, crowded(17));
+    await Effect.runPromise(draftWorkspace(directory));
+    const model = await readFile(join(directory, ".pathlight", "pathlight.model.c4"), "utf8");
+    expect(model).not.toContain("more_resources");
+    const reach = await overviewReach(directory);
+    expect(reach.index).toBe(crowdedAbove);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

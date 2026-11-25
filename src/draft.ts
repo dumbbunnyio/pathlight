@@ -87,7 +87,14 @@ export interface Draft {
   readonly problems: readonly string[];
   readonly ignore: readonly string[];
   readonly ignored: number;
+  /** The resources the overview has no room for, drawn there as one box (`foldResources`); none while the overview fits. */
+  readonly fold?: DraftFold;
 }
+/**
+ * Past `crowdedAbove` boxes in the overview, the resources fewest boxes use are one collection there, `members` by resource id; each keeps its own box
+ * inside it, so its id is `<fold>.<element>`. `key` is `resources:more`, so an overlay can name it.
+ */
+export interface DraftFold { readonly id: string; readonly key: string; readonly title: string; readonly note?: string; readonly members: readonly string[] }
 
 /** The name of the placeholder that stands for a planned folder's files until it has some (never written to disk). */
 export const plannedPlaceholder = ".pathlight-planned";
@@ -824,6 +831,37 @@ export function analyse(draft: Draft, starts: ReadonlySet<string> = new Set()): 
   return { weight, minor, packageCycles: draft.flat ? [] : loops(draft.packages.map(item => item.id), packageEdges), componentCycles };
 }
 
+/**
+ * The overview's resources past `crowdedAbove` boxes (Phase 7r, decision 2): with the code boxes the overview draws, it keeps the resources the most
+ * boxes use (ties by files, then name) up to the room left beside one more box, and folds the rest into that box. Under the cap the draft is unchanged.
+ */
+export function foldResources(draft: Draft, starts: ReadonlySet<string> = new Set()): Draft {
+  if (!draft.resources.length) return draft;
+  const { minor } = analyse(draft, starts);
+  const packageOf = new Map(draft.packages.flatMap(item => item.components.map(entry => [entry.id, item.id] as const)));
+  const usedBy = (resource: DraftResource) => new Set(draft.uses.filter(use => use.to === resource.element).map(use => use.from));
+  let code = 0, shown: readonly DraftResource[] = draft.resources;
+  if (draft.flat && draft.packages.length) {
+    const { members, groups } = childrenOf(draft.packages[0]!);
+    code = members.filter(id => !minor.has(id)).length + groups.length;
+  } else if (draft.packages.length) {
+    const packages = new Set(draft.packages.filter(item => !minor.has(item.id)).map(item => item.id));
+    code = packages.size;
+    shown = draft.resources.filter(resource => !usedBy(resource).size || [...usedBy(resource)].some(id => packages.has(packageOf.get(id) ?? "")));
+  }
+  if (code + shown.length <= crowdedAbove) return draft;
+  const ranked = [...shown].sort((a, b) => usedBy(b).size - usedBy(a).size || b.files.length - a.files.length || byText(a.title, b.title) || byText(a.element, b.element));
+  const folded = ranked.slice(Math.max(0, crowdedAbove - code - 1));
+  const taken = new Set([...draft.packages.flatMap(item => draft.flat ? [...item.components, ...item.folders, ...item.groups].map(entry => entry.id.split(".")[0]!) : [item.id]), ...draft.resources.map(item => item.element)]);
+  const id = unique("more_resources", taken);
+  const moved = new Map(folded.map(item => [item.element, `${id}.${item.element}`] as const));
+  const to = (element: string) => moved.get(element) ?? element;
+  return { ...draft, fold: { id, key: "resources:more", title: `${folded.length} more resources`, members: folded.map(item => item.id) },
+    resources: draft.resources.map(item => ({ ...item, element: to(item.element) })),
+    uses: draft.uses.map(use => ({ ...use, to: to(use.to) })),
+    targets: draft.targets.map(target => ({ ...target, instances: target.instances.map(instance => ({ ...instance, element: to(instance.element) })) })) };
+}
+
 const loopNote = (found: readonly (readonly string[])[]) => found.length === 1 ? `${found[0]!.length} in one loop.` : `${found.length} loops, the largest of ${Math.max(...found.map(item => item.length))}.`;
 const viewName = (id: string) => id.replace(/\./g, "_");
 const componentsView = (id: string) => `${viewName(id)}_components`;
@@ -890,7 +928,7 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
     out.push(`  ${item.id} = package ${quote(item.title)} {`, ...tagLine(item.id, "package", "    "), `    description ${quote(said(item.note, item.runs ? runsFacts(item) : `${item.name === item.title ? "" : `${item.name}: `}${facts(item.components.flatMap(entry => entry.files))}`))}`, ...block(item, "    ", item.id), "  }");
   }
   const programOf = new Set(draft.packages.flatMap(item => item.components.filter(entry => entry.program).map(entry => entry.id)));
-  for (const item of draft.resources) {
+  const resourceLines = (item: DraftResource) => {
     const engines = item.engines.length > 1 ? ` The drivers name ${item.engines.slice(0, -1).join(", ")} and ${item.engines.at(-1)}.` : "";
     // The packages are its technology, which the inspector shows under the name; the description says how much code reaches it.
     // What infrastructure files say of it, by file; a box only they declare says that no code was found.
@@ -901,9 +939,18 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
     const facts = item.files.length ? `Imported by ${plural(item.files.length, "file")}.${engines}${declared ? ` ${declared}.` : ""}`
       : programs ? `${declared}; ${plural(programs, "program")} ${programs === 1 ? "names" : "name"} it.` : draft.packages.length ? `${declared}; no code found that uses it.` : `${declared}.`;
     const technology = item.packages.length ? item.packages : [...new Set(item.declared.map(entry => entry.by))];
-    out.push(`  ${item.element} = resource ${quote(item.title)} {`, `    #${item.kind}`, `    technology ${quote(technology.join(", "))}`,
-      `    description ${quote(said(item.note, facts))}`, "  }");
-  }
+    return [`  ${item.element.split(".").at(-1)} = resource ${quote(item.title)} {`, `    #${item.kind}`, `    technology ${quote(technology.join(", "))}`,
+      `    description ${quote(said(item.note, facts))}`, "  }"];
+  };
+  const fold = draft.fold, folded = (item: DraftResource) => Boolean(fold && item.element.startsWith(`${fold.id}.`));
+  for (const item of draft.resources.filter(item => !folded(item))) out.push(...resourceLines(item));
+  // Below the overview a view names the folded resources its own components use, as it did before the fold, rather than the fold's box.
+  const unfold = (inside: (id: string) => boolean) => {
+    const used = [...new Set(draft.uses.filter(use => inside(use.from) && fold && use.to.startsWith(`${fold.id}.`)).map(use => use.to))].sort(byText);
+    return used.length ? [...used.map(id => `    include ${id}`), `    exclude ${fold!.id}`] : [];
+  };
+  if (fold) out.push(`  ${fold.id} = collection ${quote(fold.title)} {`, `    description ${quote(said(fold.note, "The resources fewer boxes use."))}`,
+    ...draft.resources.filter(folded).flatMap(resourceLines).map(line => `  ${line}`), "  }");
   out.push("");
   for (const edge of draft.relationships) {
     const weak = tiers.filter(tier => edge.imports < tier).map(tier => `#lt${tier}`);
@@ -948,12 +995,12 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
     const inGroup = new Set(item.components.filter(entry => entry.group === group.id).map(entry => entry.id));
     const shown = [...inGroup].filter(id => !minor.has(id)).sort(byText);
     const minimum = thinned(id => inGroup.has(id), id => minor.has(id) ? undefined : inGroup.has(id) ? id : drawnOutside(id), shown);
-    const result = ["", `  view ${componentsView(group.id)} of ${group.id} {`, `    title ${quote(title)}`, ...describe(hidden(inGroup.size - shown.length, allView(group.id)), thinNote(minimum)), "    include *", ...links(shown, new Set(), group.id),
+    const result = ["", `  view ${componentsView(group.id)} of ${group.id} {`, `    title ${quote(title)}`, ...describe(hidden(inGroup.size - shown.length, allView(group.id)), thinNote(minimum)), "    include *", ...unfold(id => inGroup.has(id)), ...links(shown, new Set(), group.id),
       ...(shown.length < inGroup.size ? withoutMinor(group.id) : []), ...hide(minimum), "    autoLayout LeftRight", "  }"];
     if (shown.length < inGroup.size) {
       entries.push(allView(group.id));
       const all = thinned(id => inGroup.has(id), id => inGroup.has(id) ? id : drawnOutside(id), [...inGroup]);
-      result.push("", `  view ${allView(group.id)} of ${group.id} {`, `    title ${quote(`${title} / everything`)}`, ...describe(thinNote(all)), "    include *", ...links([...inGroup].sort(byText), new Set(), group.id), ...hide(all), "    autoLayout LeftRight", "  }");
+      result.push("", `  view ${allView(group.id)} of ${group.id} {`, `    title ${quote(`${title} / everything`)}`, ...describe(thinNote(all)), "    include *", ...unfold(id => inGroup.has(id)), ...links([...inGroup].sort(byText), new Set(), group.id), ...hide(all), "    autoLayout LeftRight", "  }");
     }
     return result;
   };
@@ -971,7 +1018,7 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
     const title = quote(`${draft.flat ? "" : `${item.title} / `}${entry.title}`);
     if (neighbours.length <= viewCap) {
       const minimum = thinned(id => id === entry.id, drawn, [entry.id]);
-      return ["", `  view ${nearView(entry.id)} of ${entry.id} {`, `    title ${title}`, ...describe(`What ${entry.title} uses and what uses it.`, thinNote(minimum)), "    include *", ...hide(minimum), "    autoLayout LeftRight", "  }"];
+      return ["", `  view ${nearView(entry.id)} of ${entry.id} {`, `    title ${title}`, ...describe(`What ${entry.title} uses and what uses it.`, thinNote(minimum)), "    include *", ...unfold(id => id === entry.id), ...hide(minimum), "    autoLayout LeftRight", "  }"];
     }
     const kept = neighbours.slice(0, viewCap), keptSet = new Set([entry.id, ...kept]);
     const shown = (minimum: number) => new Set(draft.relationships.filter(edge => edge.imports >= minimum).flatMap(edge => { const a = drawn(edge.from), b = drawn(edge.to); return a && b && a !== b && keptSet.has(a) && keptSet.has(b) ? [`${a}\0${b}`] : []; })).size;
@@ -1001,6 +1048,11 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
   });
   const resourceInclude = (resource: DraftResource) => usersOf(resource).length
     ? [`    include ${resource.element} with {`, `      navigateTo ${usersView(resource.element)}`, "    }"] : [`    include ${resource.element}`];
+  // In an overview the folded resources are their one box, which opens the view of every resource.
+  const foldView = fold && `${viewName(fold.id)}_all`;
+  const overviewInclude = (resources: readonly DraftResource[]) => [...resources.filter(item => !folded(item)).flatMap(resourceInclude),
+    ...fold && resources.some(folded) ? [`    include ${fold.id} with {`, `      navigateTo ${foldView}`, "    }"] : []];
+  const foldViews = () => fold ? ["", `  view ${foldView} of ${fold.id} {`, "    title 'Resources'", ...describe("Every resource the code talks to."), ...draft.resources.flatMap(resourceInclude), "    autoLayout LeftRight", "  }"] : [];
   const proofNote = (proof: readonly { complete: boolean }[]) => proof.some(item => !item.complete) ? "Each member is shown with the shortest way back to itself; only the strongest lines are drawn, the rest are in the model." : "Each member is shown with the shortest way back to itself.";
   const hidden = (count: number, all: string) => count ? `${plural(count, "smaller one")} ${count === 1 ? "is" : "are"} not shown here; ${all} lists everything.` : undefined;
   const places = placesOf(draft);
@@ -1022,12 +1074,12 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
     const why = folder.opened
       ? `Opened by the draft: it holds ${readIn(filesUnder(item, folder.id)).toLocaleString("en-US")} of the ${readIn(filesUnder(item, holder?.id)).toLocaleString("en-US")} files the scan reads in ${holder ? holder.title : draft.flat ? "the workspace" : item.title}.`
       : "Opened by a split in the overlay.";
-    const result = ["", `  view ${componentsView(folder.id)} of ${folder.id} {`, `    title ${quote(folder.title)}`, ...describe(why, hidden(members.length - shown.length, allView(folder.id)), thinNote(minimum)), "    include *",
+    const result = ["", `  view ${componentsView(folder.id)} of ${folder.id} {`, `    title ${quote(folder.title)}`, ...describe(why, hidden(members.length - shown.length, allView(folder.id)), thinNote(minimum)), "    include *", ...unfold(inside),
       ...links(shown, new Set(folders), folder.id), ...links(groups, new Set(groups), folder.id), ...(thin ? withoutMinor(folder.id) : []), ...hide(minimum), "    autoLayout LeftRight", "  }"];
     if (thin) {
       entries.push(allView(folder.id));
       const all = thinned(inside, drawn, [...members, ...groups]);
-      result.push("", `  view ${allView(folder.id)} of ${folder.id} {`, `    title ${quote(`${folder.title} / everything`)}`, ...describe(why, thinNote(all)), "    include *", ...links(members, new Set(folders), folder.id), ...links(groups, new Set(groups), folder.id), ...hide(all), "    autoLayout LeftRight", "  }");
+      result.push("", `  view ${allView(folder.id)} of ${folder.id} {`, `    title ${quote(`${folder.title} / everything`)}`, ...describe(why, thinNote(all)), "    include *", ...unfold(inside), ...links(members, new Set(folders), folder.id), ...links(groups, new Set(groups), folder.id), ...hide(all), "    autoLayout LeftRight", "  }");
     }
     for (const group of item.groups.filter(candidate => candidate.folder === folder.id)) result.push(...groupView(item, group, places.drawnIn(places.chain(group.id)), `${folder.title} / ${group.title}`));
     return result;
@@ -1035,7 +1087,7 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
 
   if (!draft.packages.length) {
     // Infrastructure only: no code to draw, so the one view is what it runs.
-    out.push("  view index {", "    title 'Resources'", ...describe("No code the scan reads: these are what the infrastructure files declare."), ...draft.resources.flatMap(resourceInclude), "    autoLayout LeftRight", "  }");
+    out.push("  view index {", "    title 'Resources'", ...describe("No code the scan reads: these are what the infrastructure files declare."), ...overviewInclude(draft.resources), "    autoLayout LeftRight", "  }");
   } else if (draft.flat) {
     const item = draft.packages[0]!;
     const drawn = places.drawnIn([]);
@@ -1062,7 +1114,7 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
     const across = (ids: ReadonlySet<string>) => (n: number) => new Set(draft.relationships.filter(edge => edge.imports >= n).flatMap(edge => { const a = packageOf.get(edge.from), b = packageOf.get(edge.to); return a && b && a !== b && ids.has(a) && ids.has(b) ? [`${a}\0${b}`] : []; })).size;
     // The overview draws the packages, what they talk to, and what only the infrastructure declares (no package of its own would show it).
     const include = (items: readonly DraftPackage[]) => [...items.flatMap(item => [`    include ${item.id} with {`, `      navigateTo ${componentsView(item.id)}`, "    }"]),
-      ...draft.resources.filter(resource => !draft.uses.some(use => use.to === resource.element) || draft.uses.some(use => use.to === resource.element && items.some(item => packageOf.get(use.from) === item.id))).flatMap(resourceInclude)];
+      ...overviewInclude(draft.resources.filter(resource => !draft.uses.some(use => use.to === resource.element) || draft.uses.some(use => use.to === resource.element && items.some(item => packageOf.get(use.from) === item.id))))];
     const apart = thinning(shownPackages.length, across(new Set(shownPackages.map(item => item.id))));
     out.push("  view index {", "    title 'Packages'", ...describe(hidden(draft.packages.length - shownPackages.length, "all_packages"), thinNote(apart)), ...include(shownPackages), ...hide(apart), "    autoLayout LeftRight", "  }");
     if (shownPackages.length < draft.packages.length) {
@@ -1088,12 +1140,12 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
       const shown = top.filter(id => !minor.has(id)), hiddenHere = gone(drawn);
       const drawnShown = (id: string) => hiddenHere(id) || minor.has(packageOf.get(id) ?? "") ? undefined : drawn(id);
       const minimum = thinned(id => own.has(id), drawnShown, [...shown, ...groups]);
-      out.push("", `  view ${componentsView(item.id)} of ${item.id} {`, `    title ${quote(item.title)}`, ...describe(hidden(top.length - shown.length, allView(item.id)), thinNote(minimum)), "    include *", ...links(shown, new Set(folders), item.id), ...links(groups, new Set(groups), item.id),
+      out.push("", `  view ${componentsView(item.id)} of ${item.id} {`, `    title ${quote(item.title)}`, ...describe(hidden(top.length - shown.length, allView(item.id)), thinNote(minimum)), "    include *", ...unfold(id => own.has(id)), ...links(shown, new Set(folders), item.id), ...links(groups, new Set(groups), item.id),
         ...(top.length > shown.length || draft.packages.some(other => minor.has(other.id)) ? withoutMinor(item.id) : []), ...hide(minimum), "    autoLayout LeftRight", "  }");
       if (top.length > shown.length) {
         entries.push(allView(item.id));
         const all = thinned(id => own.has(id), drawn, [...top, ...groups]);
-        out.push("", `  view ${allView(item.id)} of ${item.id} {`, `    title ${quote(`${item.title} / everything`)}`, ...describe(thinNote(all)), "    include *", ...links(top, new Set(folders), item.id), ...links(groups, new Set(groups), item.id), ...hide(all), "    autoLayout LeftRight", "  }");
+        out.push("", `  view ${allView(item.id)} of ${item.id} {`, `    title ${quote(`${item.title} / everything`)}`, ...describe(thinNote(all)), "    include *", ...unfold(id => own.has(id)), ...links(top, new Set(folders), item.id), ...links(groups, new Set(groups), item.id), ...hide(all), "    autoLayout LeftRight", "  }");
       }
       for (const group of item.groups.filter(candidate => !candidate.folder)) out.push(...groupView(item, group, drawn));
       for (const folder of item.folders) out.push(...folderViews(item, folder));
@@ -1104,7 +1156,7 @@ export function renderDraft(draft: Draft, lines: ReadonlyMap<string, number> = n
       }
     }
   }
-  out.push(...nearViews(), ...usersViews(), "}", "");
+  out.push(...nearViews(), ...foldViews(), ...usersViews(), "}", "");
   // Where it runs: a frame per file, an instance per resource it runs. Open while the whole is readable; past that each frame is one closed box
   // that opens its own view. A frame is included with `.*`: `.**` would leave out every box that has no arrow. Kept apart from `out`: the
   // types-only exclusion below is for the model's views, not these.
@@ -1238,7 +1290,7 @@ export function applyOverlay(draft: Draft, overlay: Overlay): { draft: Draft; un
     return { ...item, ...(entry.title ? { title: entry.title } : {}), ...(entry.note ? { note: entry.note } : {}) };
   };
   const packages = draft.packages.map(item => ({ ...over(item), components: item.components.map(over), groups: item.groups.map(over), folders: item.folders.map(over) }));
-  return { draft: { ...draft, packages, resources: draft.resources.map(over), targets: draft.targets.map(target => ({ ...over(target), services: target.services.map(over) })) }, unknown: Object.keys(overlay.elements).filter(key => !used.has(key)).sort() };
+  return { draft: { ...draft, packages, resources: draft.resources.map(over), ...draft.fold ? { fold: over(draft.fold) } : {}, targets: draft.targets.map(target => ({ ...over(target), services: target.services.map(over) })) }, unknown: Object.keys(overlay.elements).filter(key => !used.has(key)).sort() };
 }
 
 /** The name another language's manifest gives its package: a Go module (its last path segment), a Rust crate, a Python project. */
@@ -1397,7 +1449,8 @@ export const draftWorkspace = Effect.fn("Draft.workspace")(function* (workspace:
   const committed = committedText?._tag === "Some" ? yield* Schema.decodeUnknownEffect(Overlay)(yield* json(committedText.value)).pipe(Effect.option) : undefined;
   const unread = paths.filter(isUnscannedSource);
   const infra = yield* readInfra(root, paths);
-  const base = draftOf(scan, manifests, overlay, unread, infra);
+  const starts = new Set((yield* declaredStartsOf(root, scan, paths)).map(start => start.file));
+  const base = foldResources(draftOf(scan, manifests, overlay, unread, infra), starts);
   const { draft, unknown } = overlay ? applyOverlay(base, overlay) : { draft: base, unknown: [] as string[] };
   // Boxes of unread code alone would be a picture with no arrows at all: the draft needs some code the scan reads, or resources the infrastructure
   // declares (a repository of only charts or compose files is drawn as what it runs).
@@ -1423,7 +1476,6 @@ export const draftWorkspace = Effect.fn("Draft.workspace")(function* (workspace:
   const lines = new Map([...scan.files.map(file => [file.path, file.lines] as const), ...yield* unreadLines(root, unread)]);
   // Only a state diagram declares `tag behavior`; a journey from `flow add` does not, and naming a tag no file declares stops the model compiling.
   const behaviorTexts = yield* Effect.forEach(existing.filter(name => /\.behavior\.(c4|likec4)$/.test(name)), name => io("Draft.behavior", () => readFile(join(target, name), "utf8")).pipe(Effect.catch(() => Effect.succeed(""))));
-  const starts = new Set((yield* declaredStartsOf(root, scan, paths)).map(start => start.file));
   const rendered = renderDraft(draft, lines, behaviorTexts.some(declaresBehavior), unreadSet, starts);
   const mappings = [...draft.packages.flatMap(item => item.components.flatMap(entry => entry.globs.map(glob => ({ glob, element: entry.id })))), ...schemaMappings(draft, paths)];
   const planned = draft.packages.flatMap(item => item.components.filter(entry => entry.planned).map(entry => entry.id));
@@ -1431,7 +1483,7 @@ export const draftWorkspace = Effect.fn("Draft.workspace")(function* (workspace:
   const resources = draft.resources.map(item => ({ element: item.element, resource: item.id, packages: item.packages, ...(item.declared.length ? { declared: [...new Set(item.declared.map(entry => entry.path))] } : {}) }));
   const programs = draft.packages.filter(item => item.runs).flatMap(item => item.components.map(entry => ({ element: entry.id, source: entry.program!.source, name: entry.title })));
   const runs = runsOf(draft);
-  const keys = Object.fromEntries(draft.packages.flatMap(item => [...(draft.flat ? [] : [[item.id, item.key] as const]), ...item.folders.map(folder => [folder.id, folder.key] as const), ...draft.resources.map(resource => [resource.element, resource.key] as const), ...item.groups.map(group => [group.id, group.key] as const), ...item.components.map(entry => [entry.id, entry.key] as const)]));
+  const keys = Object.fromEntries(draft.packages.flatMap(item => [...(draft.flat ? [] : [[item.id, item.key] as const]), ...item.folders.map(folder => [folder.id, folder.key] as const), ...draft.resources.map(resource => [resource.element, resource.key] as const), ...draft.fold ? [[draft.fold.id, draft.fold.key] as const] : [], ...item.groups.map(group => [group.id, group.key] as const), ...item.components.map(entry => [entry.id, entry.key] as const)]));
   const mappingText = `${JSON.stringify({ version: 1, project: name, mappings, ...(resources.length ? { resources } : {}), ...(programs.length ? { programs } : {}), ...(planned.length ? { planned } : {}), ...(draft.ignore.length ? { ignore: draft.ignore } : {}), ...(rendered.entries.length ? { entries: rendered.entries } : {}), ...(runs.length ? { runs } : {}) }, null, 2)}\n`;
   // The ids before this draw, from the keys the last one recorded: a journey's id that was there and would not be is a journey this draw would break.
   let blocked: { element: string; journey: string } | undefined;
