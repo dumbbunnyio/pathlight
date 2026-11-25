@@ -108,7 +108,10 @@ export function sessionSummary(options: { session: string | undefined; config: A
   const rows = activityRows(options.events, config, now, 128);
   const width = Math.max(30, Math.floor(options.screenWidth * 0.8) - 8);
   const byComponent = new Map<string, { reads: number; edits: number; commands: number; last: number }>();
-  const edited = new Map<string, { count: number; element?: string }>();
+  // Each file's own box: a command naming files in several boxes is one row with all of them.
+  const rules = config.mappings.map(rule => ({ element: rule.element, match: new Bun.Glob(rule.glob) }));
+  const ownerOf = (path: string) => rules.find(rule => rule.match.match(path))?.element;
+  const edited = new Map<string, { count: number; element?: string }>(), named = new Map<string, { count: number; element?: string }>();
   for (const row of rows) {
     for (const element of row.elements) {
       const entry = byComponent.get(element) ?? { reads: 0, edits: 0, commands: 0, last: Infinity };
@@ -116,7 +119,8 @@ export function sessionSummary(options: { session: string | undefined; config: A
       entry.last = Math.min(entry.last, row.age);
       byComponent.set(element, entry);
     }
-    if (row.operation === "edit") for (const path of row.paths) edited.set(path, { count: (edited.get(path)?.count ?? 0) + 1, element: edited.get(path)?.element ?? row.elements[0] });
+    const into = row.operation === "edit" ? edited : row.operation === "command" ? named : undefined;
+    if (into) for (const path of row.paths) into.set(path, { count: (into.get(path)?.count ?? 0) + 1, element: into.get(path)?.element ?? ownerOf(path) });
   }
   const oldest = Math.max(...rows.map(row => row.age));
   const title = options.session, right = `${rows.length} calls over ${formatAge(oldest)}`;
@@ -128,15 +132,20 @@ export function sessionSummary(options: { session: string | undefined; config: A
       fg(palette.command)(`c${entry.commands}`.padEnd(6)), fg(palette.muted)(formatAge(entry.last)), nl);
   }
   if (!byComponent.size) chunks.push(fg(palette.muted)("  none mapped"), nl);
+  const list = (found: ReadonlyMap<string, { count: number; element?: string }>, glyph: TextChunk) => {
+    for (const [path, info] of [...found].sort((a, b) => b[1].count - a[1].count).slice(0, 8)) {
+      const room = width - 30;
+      chunks.push(glyph, fg(info.element ? palette.text : palette.failure)((path.length > room ? `…${path.slice(-(room - 1))}` : path).padEnd(Math.min(room, 40))),
+        fg(palette.muted)(`×${info.count}  ${info.element ? elementTitle(info.element) : "not in the model"}`), nl);
+    }
+  };
   chunks.push(nl, fg(palette.muted)("files edited"), nl);
-  const files = [...edited].sort((a, b) => b[1].count - a[1].count).slice(0, 8);
-  for (const [path, info] of files) {
-    const room = width - 30;
-    chunks.push(fg(palette.outgoing)("  ■ "), fg(info.element ? palette.text : palette.failure)((path.length > room ? `…${path.slice(-(room - 1))}` : path).padEnd(Math.min(room, 40))),
-      fg(palette.muted)(`×${info.count}  ${info.element ? elementTitle(info.element) : "not in the model"}`), nl);
-  }
-  if (!files.length) chunks.push(fg(palette.muted)("  no edits observed"), nl);
-  chunks.push(nl, fg(palette.border)("Counts come from the retained calls, not totals. Commands show files they name."));
+  list(edited, fg(palette.outgoing)("  ■ "));
+  if (!edited.size) chunks.push(fg(palette.muted)("  no edits observed"), nl);
+  // A file a command named is listed only when no edit touched it: the journal says the command named it, not what the command did.
+  for (const path of edited.keys()) named.delete(path);
+  if (named.size) { chunks.push(nl, fg(palette.muted)("named by commands"), nl); list(named, fg(palette.command)("  ▸ ")); }
+  chunks.pop();
   return { chunks, size: [Math.min(96, options.screenWidth - 10), chunks.filter(chunk => chunk.text.includes("\n")).length + 1] };
 }
 

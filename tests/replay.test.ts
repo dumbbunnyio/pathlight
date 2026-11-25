@@ -100,3 +100,70 @@ test("p replays the session: steps, turns, play and exit", async () => {
     await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+// Replay moves the camera by the arrow keys' rule (Phase 7r, decision 3): a fitted view stays put as it steps, a panned one glides only to bring the
+// step's box on screen. Where each card is drawn is read off the screen: `│ <title> … │` on a card's middle row.
+test("replay leaves a fitted view fitted and brings a box that is off screen into view", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pathlight-replay-camera-"));
+  const socket = join("/tmp", `c4rc-${process.pid}.sock`);
+  const tmux = (...args: string[]) => run("tmux", ["-S", socket, ...args]);
+  try {
+    await cp("tests/fixtures/viewer", directory, { recursive: true });
+    await writeFile(mappingIn(directory), JSON.stringify({ version: 1, project: "viewer", mappings: [
+      { glob: "src/activity.ts", element: "activity" }, { glob: "src/launcher.ts", element: "launcher" }] }));
+    const at = (call: string, file: string, time: number) => writeActivity(directory, { ...toolActivity(directory, binding, call, "Read", { file_path: join(directory, file) }, "completed"), time });
+    const now = Date.now();
+    await at("one", "src/launcher.ts", now - 30_000);
+    await at("two", "src/activity.ts", now - 29_000);
+    await at("three", "src/launcher.ts", now - 28_000);
+    const pane = await tmux("-f", "/dev/null", "new-session", "-d", "-s", "replay-camera", "-x", "140", "-y", "40", "-P", "-F", "#{pane_id}",
+      process.execPath, resolve("src/cli.ts"), "view", "live", "--workspace", directory, "--session", "sess", "--source", "claude");
+    const screen = () => tmux("capture-pane", "-p", "-t", pane);
+    const until = async (text: string) => {
+      for (let attempt = 0; attempt < 100; attempt++) { const output = await screen(); if (output.includes(text)) return output; await delay(50); }
+      throw new Error(`Missing ${text}:\n${await screen()}`);
+    };
+    const cards = (text: string) => {
+      const found = new Map<string, string>();
+      text.split("\n").forEach((line, row) => { for (const match of line.matchAll(/│ (Agent adapters|tmux launcher|LikeC4 catalog|PNG export) +│/g)) found.set(match[1]!, `${row}:${match.index}`); });
+      return found;
+    };
+    const settled = async () => {
+      let before = cards(await screen());
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await delay(100);
+        const next = cards(await screen());
+        if (JSON.stringify([...next]) === JSON.stringify([...before])) return next;
+        before = next;
+      }
+      return before;
+    };
+    const press = (...keys: string[]) => tmux("send-keys", "-t", pane, ...keys);
+    await until("│ LikeC4 catalog");
+    const fitted = await settled();
+    expect(fitted.size).toBe(4);
+    // One turn: replay opens on its first step.
+    await press("p");
+    await until("1/3");
+    await until("Selected: launcher");
+    await press("Right");
+    await until("2/3");
+    await until("Selected: activity");
+    expect([...await settled()]).toEqual([...fitted]);
+
+    // Zoomed in and panned (in replay the arrows step, so before it) until the launcher is off screen: replay's first step brings it back.
+    await press("Escape");
+    await until("● live");
+    await press("+");
+    for (let step = 0; step < 6; step++) await press("Right");
+    expect((await settled()).has("tmux launcher"), await screen()).toBe(false);
+    await press("p");
+    await until("1/3");
+    await until("Selected: launcher");
+    expect((await settled()).has("tmux launcher"), await screen()).toBe(true);
+  } finally {
+    await tmux("kill-server").catch(() => {});
+    await rm(socket, { force: true });
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
