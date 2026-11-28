@@ -1080,7 +1080,8 @@ const runTask = yield* FiberSet.makeRuntime<never>();
         const work = newestWork();
         // Going to the work is asking to watch it, so follow turns on with the jump (`a` stops it); a viewer with no session has nothing to follow.
         const startFollow = () => { if (binding || following) { followCamera = true; followPaused = false; focusedCall = ""; followSince = Date.now(); } };
-        if (work && "node" in work) { message = ""; followSelecting = true; try { selectNode(work.node, true); } finally { followSelecting = false; } startFollow(); followedTitle = work.node.title; update(); }
+        // Follow's camera rule: a fitted view stays fitted, a panned one moves only to bring the box on screen.
+        if (work && "node" in work) { message = ""; followSelecting = true; try { selectNode(work.node, false); camera.ensureVisible(work.node); } finally { followSelecting = false; } startFollow(); followedTitle = work.node.title; update(); }
         else if (work) {
           remember(state, visit());
           camera.animating = false; startFollow(); followedTitle = elementTitle(work.element); wentTo = { call: work.call, element: work.element }; state.pendingVisit = { diagram: getDiagram(work.view), select: work.element, notice: "" }; update();
