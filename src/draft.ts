@@ -833,7 +833,8 @@ export function analyse(draft: Draft, starts: ReadonlySet<string> = new Set()): 
 
 /**
  * The overview's resources past `crowdedAbove` boxes (Phase 7r, decision 2): with the code boxes the overview draws, it keeps the resources the most
- * boxes use (ties by files, then name) up to the room left beside one more box, and folds the rest into that box. Under the cap the draft is unchanged.
+ * boxes use (ties by files, then name) up to the room left beside one more box, and folds the rest into that box. Under the cap, or when only one
+ * resource would fold, the draft is unchanged.
  */
 export function foldResources(draft: Draft, starts: ReadonlySet<string> = new Set()): Draft {
   if (!draft.resources.length) return draft;
@@ -852,6 +853,8 @@ export function foldResources(draft: Draft, starts: ReadonlySet<string> = new Se
   if (code + shown.length <= crowdedAbove) return draft;
   const ranked = [...shown].sort((a, b) => usedBy(b).size - usedBy(a).size || b.files.length - a.files.length || byText(a.title, b.title) || byText(a.element, b.element));
   const folded = ranked.slice(Math.max(0, crowdedAbove - code - 1));
+  // A fold of one is one box for one box: it saves nothing and renames the resource.
+  if (folded.length < 2) return draft;
   const taken = new Set([...draft.packages.flatMap(item => draft.flat ? [...item.components, ...item.folders, ...item.groups].map(entry => entry.id.split(".")[0]!) : [item.id]), ...draft.resources.map(item => item.element)]);
   const id = unique("more_resources", taken);
   const moved = new Map(folded.map(item => [item.element, `${id}.${item.element}`] as const));

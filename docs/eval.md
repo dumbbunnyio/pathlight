@@ -704,3 +704,5 @@ Fresh drafts, `main` at `9b6276d` before and `overview-cap` after, scored with `
 | atuin, bat, avocano | not crowded | 0 (unchanged) | none |
 
 Files claimed, arrows supported and pairs undeclared are unchanged on every repository, and the resources scorer is identical (54 of 54 at step 1, 68 of 68 at step 3). At 140×45 the overview fits at 50% zoom on Outline (41% before), 51% on Infisical (39%) and 56% on opencode (39%); at 200×60, 69% (56%), 71% (54%) and 77% (55%). Long resource names are still clipped at 140×45, the fold's own title among them.
+
+The fold never takes a single resource (2026-11-28, `7r-followup`): when the code boxes alone fill the overview, one fold box for one resource saves nothing. The nine repositories above, drafted from one frozen copy each before and after, give byte-identical drafts and scores, and the resources scorer is unchanged (54 of 54, 68 of 68): none of them folds just one.

@@ -468,3 +468,18 @@ test("at the cap exactly the overview draws every resource and nothing is folded
     await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+// A fold of one resource saves no box. Twenty images each run by two compose services are twenty collections, the code boxes alone at the cap.
+test("when the code boxes alone fill the overview a single resource keeps its own box", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pathlight-fold-one-"));
+  try {
+    const services = Array.from({ length: 20 }, (_, n) => ["a", "b"].map(side => `  svc${n}${side}:\n    image: myorg/app${n}:1\n`).join("")).join("");
+    await write(directory, { "package.json": JSON.stringify({ name: "infra" }), "docker-compose.yml": `services:\n${services}  cache:\n    image: redis:7\n` });
+    await Effect.runPromise(draftWorkspace(directory));
+    const mapping = JSON.parse(await readFile(join(directory, ".pathlight", "pathlight.activity.json"), "utf8")) as { resources: { element: string }[] };
+    expect(mapping.resources.map(item => item.element)).toEqual(["redis"]);
+    expect(await readFile(join(directory, ".pathlight", "pathlight.model.c4"), "utf8")).not.toContain("more_resources");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
