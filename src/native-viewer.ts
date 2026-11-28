@@ -686,8 +686,9 @@ const runTask = yield* FiberSet.makeRuntime<never>();
     }
     const target = work?.node ?? [...elementsOf(rules, latest)].map(element => nodeOrAncestor(diagram, element)).filter((node): node is Node => Boolean(node)).sort((a, b) => a.children.length - b.children.length)[0];
     if (!target) return;
+    // The arrow keys' rule: a fitted view stays fitted, a panned one moves only to bring the box on screen.
     followSelecting = true; followedTitle = target.title;
-    try { message = ""; selectNode(target, true); } finally { followSelecting = false; }
+    try { message = ""; selectNode(target, false); camera.ensureVisible(target); } finally { followSelecting = false; }
   };
   // Nearest node in a direction (viewer/where.ts).
   const traverse = (direction: Direction) => {
@@ -727,7 +728,7 @@ const runTask = yield* FiberSet.makeRuntime<never>();
     for (const event of events.slice(1)) seenCalls.add(event.call);
     indexEvents(); noteCalls();
     const work = newestWork();
-    if (work && "node" in work) { message = ""; followSelecting = true; try { selectNode(work.node, true); } finally { followSelecting = false; } }
+    if (work && "node" in work) { message = ""; followSelecting = true; try { selectNode(work.node, false); camera.ensureVisible(work.node); } finally { followSelecting = false; } }
     else if (work) { camera.animating = false; state.pendingVisit = { diagram: getDiagram(work.view), select: work.element }; }
     update();
   };

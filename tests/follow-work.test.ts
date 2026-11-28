@@ -124,3 +124,89 @@ test("follow goes to the view that has the component being worked on, and b come
     await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+// Follow and replay use the arrow keys' camera rule (Phase 7r, decision 3): a fitted view stays fitted, a panned one moves only to bring the box on
+// screen. Where each card is drawn is read off the screen: `│ <title> … │` on a card's middle row.
+const cardsOn = (screen: string) => {
+  const at = new Map<string, string>();
+  screen.split("\n").forEach((line, row) => {
+    for (const match of line.matchAll(/│ (Agent adapters|tmux launcher|LikeC4 catalog|PNG export) +│/g)) at.set(match[1]!, `${row}:${match.index}`);
+  });
+  return at;
+};
+
+test("follow leaves a fitted view fitted, and moves a panned one only to bring the box on screen", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pathlight-follow-camera-"));
+  const socket = join("/tmp", `c4fc-${process.pid}.sock`);
+  const tmux = (...args: string[]) => run("tmux", ["-S", socket, ...args]);
+  try {
+    await cp("tests/fixtures/viewer", directory, { recursive: true });
+    await writeFile(mappingIn(directory), JSON.stringify({ version: 1, project: "viewer", mappings: [
+      { glob: "src/activity.ts", element: "activity" }, { glob: "src/launcher.ts", element: "launcher" }, { glob: "src/viewer.ts", element: "viewer" }] }));
+    const pane = await tmux("-f", "/dev/null", "new-session", "-d", "-s", "follow-camera", "-x", "140", "-y", "40", "-P", "-F", "#{pane_id}",
+      process.execPath, resolve("src/cli.ts"), "view", "live", "--workspace", directory, "--session", "work", "--source", "claude");
+    const screen = () => tmux("capture-pane", "-p", "-t", pane);
+    const until = async (text: string) => {
+      for (let attempt = 0; attempt < 100; attempt++) { const output = await screen(); if (output.includes(text)) return output; await delay(50); }
+      throw new Error(`Missing ${text}:\n${await screen()}`);
+    };
+    // The camera eases for a few hundred milliseconds: read it once it has stood still.
+    const settled = async () => {
+      let before = cardsOn(await screen());
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await delay(100);
+        const now = cardsOn(await screen());
+        if (JSON.stringify([...now]) === JSON.stringify([...before])) return now;
+        before = now;
+      }
+      return before;
+    };
+    let calls = 0;
+    const edit = async (file: string) => {
+      const call = `call-${++calls}`, input = { file_path: join(directory, file) };
+      await writeActivity(directory, await toolActivity(directory, { source: "claude", session: "work" }, call, "Edit", input, "started"));
+      await writeActivity(directory, await toolActivity(directory, { source: "claude", session: "work" }, call, "Edit", input, "completed"));
+    };
+    await until("│ LikeC4 catalog");
+    const fitted = await settled();
+    expect(fitted.size, await screen()).toBe(4);
+
+    // Fitted: the followed box is selected and nothing moves.
+    await tmux("send-keys", "-t", pane, "a");
+    await until("Following the work");
+    await edit("src/launcher.ts");
+    await until("Selected: launcher");
+    expect([...await settled()]).toEqual([...fitted]);
+    // Still fitted: a larger window refits the whole view.
+    await tmux("resize-window", "-t", pane, "-x", "160", "-y", "44");
+    await delay(300);
+    const refitted = await settled();
+    expect(refitted.size, await screen()).toBe(4);
+    expect([...refitted]).not.toEqual([...fitted]);
+
+    // Zoomed in with the box on screen: follow selects it and the camera stays.
+    await tmux("send-keys", "-t", pane, "+");
+    await until("Follow paused");
+    const zoomed = await settled();
+    expect(zoomed.has("tmux launcher"), await screen()).toBe(true);
+    await tmux("send-keys", "-t", pane, "a");
+    await until("Following the work");
+    await edit("src/activity.ts");
+    await until("Selected: activity");
+    expect([...await settled()]).toEqual([...zoomed]);
+
+    // Panned until the launcher is off screen: follow brings it back.
+    for (let step = 0; step < 6; step++) await tmux("send-keys", "-t", pane, "Right");
+    await until("Follow paused");
+    expect((await settled()).has("tmux launcher"), await screen()).toBe(false);
+    await tmux("send-keys", "-t", pane, "a");
+    await until("Following the work");
+    await edit("src/launcher.ts");
+    await until("Selected: launcher");
+    expect((await settled()).has("tmux launcher")).toBe(true);
+  } finally {
+    await tmux("kill-server").catch(() => {});
+    await rm(socket, { force: true });
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);

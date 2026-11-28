@@ -269,9 +269,13 @@ test.skipIf(Boolean(why) || !page)("the page draws the agent's work: the news li
       // `a` turns follow on; the next call selects its box, and the news line says where it went.
       await p.keyboard.press("a");
       await until(p, async () => (await p.$eval(".footer", footer => footer.textContent ?? "")).includes("Following the work"));
+      // The view is fitted, so follow selects without moving the camera, as the terminal does (Phase 7r, decision 3).
+      const fitted = await transform(p);
       await call("two", "started");
       await until(p, async () => (await selectedCard(p)) === "parcel.fulfillment.shipping");
       expect(await selectedCard(p)).toBe("parcel.fulfillment.shipping");
+      await p.waitForTimeout(400);
+      expect(await transform(p)).toBe(fitted);
       expect(await p.$eval(".header", header => header.textContent)).toContain("following Shipping");
       expect((await inspectorText(p)).some(line => /edit\s+label\.ts/.test(line))).toBe(true);
       await call("two", "completed");
