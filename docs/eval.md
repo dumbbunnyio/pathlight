@@ -688,3 +688,19 @@ After step 3 (Procfiles, systemd units, plain Kubernetes manifests, and compose 
 **Read this score generously.** The same session wrote these references and will write the reader, from the same reading of the files. A reviewer with a fresh context then checked every entry against the clones (all citations held; it added one optional instance and made the scorer count a tie on any service the reference does not list as code as wrong). The references were written first, from the files and not from any code, but until a second session or a hand check has gone over them the score shows the mechanism works end to end, not that it generalizes.
 
 A second session went over Infisical and Outline on 2026-11-15 (the Phase 7 review): every cited line is what the reference says it is, the service counts are right (3, 23 and 12 in Infisical's three compose files), and no entry is wrong. Three things in the score still lean on the reader. The optional frames are never judged, and the draft draws two of them (Infisical's `sink/redis-cluster` and `sink/redis-sentinel`, a scratch folder, with Sentinel processes as instances of Redis). An instance is expected only for a resource the map has, so Infisical's `openldap` is a plain service because the import table does not know the fork `@infisical/ldapjs`. And the two scorer rules for a tie (a nested package is its own; `.` is covered by every top-level box) are the draft's own rules. Mealie, Miniflux, atuin and avocano have had the reviewer subagent's pass only.
+
+## The crowded overview (2026-11-25)
+
+Phase 7r step 2 (`docs/internal/plans/phase-7r-recording-findings.md`, decision 2). The scorer already counts every node of a view, resources included, toward "no readable view over 20 boxes in all"; the draft did not, so an overview with many resources failed it. Past `crowdedAbove` boxes the overview now keeps the resources the most boxes use (ties by files, then name) and draws the rest as one collection, `N more resources` (`more_resources`, key `resources:more`), which opens `more_resources_all`, a view of every resource. A folded resource is a child of that collection, so its id is `more_resources.<id>`; views below the overview name it rather than the fold.
+
+Fresh drafts, `main` at `9b6276d` before and `overview-cap` after, scored with `tests/eval/run.ts` (Outline from one frozen copy, since the live recording was editing the clone):
+
+| | overview boxes before → after | readable views over 20 before → after | still over 20 (not the overview) |
+| --- | --- | --- | --- |
+| Outline | 23 → 20 | 1 → 0 | none |
+| Infisical | 25 → 20 | 2 → 1 | `backend_components` 27 |
+| opencode (pinned) | 22 → 20 | 2 → 1 | `gui_extensions_loose_components` 22 |
+| Mealie, Miniflux, sentry-self-hosted | not crowded | 1, 1, 2 (unchanged) | `mealie_mealie_components` 21, `internal_components` 21, two compose views 23 |
+| atuin, bat, avocano | not crowded | 0 (unchanged) | none |
+
+Files claimed, arrows supported and pairs undeclared are unchanged on every repository, and the resources scorer is identical (54 of 54 at step 1, 68 of 68 at step 3). At 140×45 the overview fits at 50% zoom on Outline (41% before), 51% on Infisical (39%) and 56% on opencode (39%); at 200×60, 69% (56%), 71% (54%) and 77% (55%). Long resource names are still clipped at 140×45, the fold's own title among them.
