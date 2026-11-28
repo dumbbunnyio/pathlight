@@ -168,3 +168,37 @@ test("a new import direction over a declared pair is reviewed from the box that 
     expect(added.undeclared.map(item => `${item.source}>${item.target}`)).toEqual(["b>a"]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 }, 60_000);
+
+// The printout heads a new direction over a declared pair apart from a pair the model has no relationship for: the model has the first one, the
+// other way. The heading's words are not pinned, only that the two land under different ones.
+test("pathlight diff prints a new direction over a declared pair under its own heading, apart from new undeclared pairs", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pathlight-diff-heading-"));
+  try {
+    await mkdir(join(directory, "src"), { recursive: true });
+    await writeFile(join(directory, "likec4.config.json"), JSON.stringify({ name: "d" }));
+    await writeFile(join(directory, "model.c4"), model.replace("  c = component 'C'\n", "  c = component 'C'\n  d = component 'D'\n"));
+    await writeFile(mappingIn(directory), JSON.stringify({ version: 1, project: "d", mappings: [
+      { glob: "src/a*.ts", element: "a" }, { glob: "src/b.ts", element: "b" }, { glob: "src/c.ts", element: "c" }, { glob: "src/d.ts", element: "d" }] }));
+    await writeFile(join(directory, "src/a.ts"), "import { b } from './b';\nexport const a = b;\n");
+    await writeFile(join(directory, "src/a2.ts"), "export const a2 = 1;\n");
+    await writeFile(join(directory, "src/b.ts"), "export const b = 1;\n");
+    await writeFile(join(directory, "src/c.ts"), "export const c = 1;\n");
+    await writeFile(join(directory, "src/d.ts"), "export const d = 1;\n");
+    await run("git", ["-C", directory, "init", "-q"]);
+    await git(directory, "add", "-A"); await git(directory, "commit", "-q", "-m", "base");
+    // b now imports a (the model has a -> b), and c imports d (the model has nothing between them).
+    await writeFile(join(directory, "src/b.ts"), "import { a2 } from './a2';\nexport const b = a2;\n");
+    await writeFile(join(directory, "src/d.ts"), "import { c } from './c';\nexport const d = c;\n");
+    const out = (await run(process.execPath, [resolve("src/cli.ts"), "diff", "--workspace", directory])).split("\n");
+    const headingOf = (pair: string) => {
+      const at = out.findIndex(line => line.includes(`▲ ${pair} `));
+      expect(at, out.join("\n")).toBeGreaterThan(0);
+      return out.slice(0, at).findLast(line => line && !line.startsWith(" "));
+    };
+    expect(headingOf("b → a")).not.toBe(headingOf("d → c"));
+    // What the viewer reads is unchanged: both are new dependencies to review, the same shape as before.
+    const recorded = JSON.parse(await readFile(join(directory, ".cache", "pathlight", "diff.json"), "utf8")) as { undeclared: { source: string; target: string }[] };
+    expect(recorded.undeclared.map(item => `${item.source}>${item.target}`)).toEqual(["b>a", "d>c"]);
+    expect(recorded.undeclared.every(item => Object.keys(item).sort().join() === "example,imports,source,target")).toBe(true);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}, 60_000);
