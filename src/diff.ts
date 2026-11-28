@@ -61,7 +61,11 @@ const baseFacts = (root: string, sha: string) => Effect.gen(function* () {
   return { ...fresh, cached: false };
 });
 
-export const diffWorkspace = Effect.fn("Diff.workspace")(function* (workspace: string, base = "HEAD", given?: { readonly scan: Scan; readonly paths: readonly string[] }) {
+/**
+ * The diff, and which of its `undeclared` pairs are a new direction over a relationship the model has the other way. Only the printout heads
+ * those apart; `diff.json` and `--json` keep one list, so what an older binary reads is unchanged.
+ */
+export const diffReading = Effect.fn("Diff.reading")(function* (workspace: string, base = "HEAD", given?: { readonly scan: Scan; readonly paths: readonly string[] }) {
   const root = yield* io("Diff.root", () => realpath(workspace));
   if (!/^[\w./~^@{}-]{1,200}$/.test(base) || base.startsWith("-")) return yield* Effect.fail(failure("Diff.base", `'${base}' is not a git revision.`));
   const sha = (yield* run("git", ["-C", root, "rev-parse", "--verify", "--quiet", `${base}^{commit}`]).pipe(
@@ -103,9 +107,13 @@ export const diffWorkspace = Effect.fn("Diff.workspace")(function* (workspace: s
   const reversed = [...turned.values()].filter(item => ![...turned.values()].some(other => other !== item && within(other.source, item.source) && within(other.target, item.target)));
   undeclared.push(...reversed);
   undeclared.sort((a, b) => order(a.source, b.source) || order(a.target, b.target));
-  return Diff.make({ version: 1, basis: "static", base, sha, time: Date.now(),
+  const diff = Diff.make({ version: 1, basis: "static", base, sha, time: Date.now(),
     relationships: relationships.sort((a, b) => order(a.source, b.source) || order(a.target, b.target)).slice(0, 4096), undeclared: undeclared.slice(0, 4096) });
+  return { diff, reversed: new Set(reversed.map(key)) as ReadonlySet<string> };
 }, Effect.scoped);
+
+export const diffWorkspace = (workspace: string, base = "HEAD", given?: { readonly scan: Scan; readonly paths: readonly string[] }) =>
+  diffReading(workspace, base, given).pipe(Effect.map(reading => reading.diff));
 
 /** Records a diff for the viewer. Best effort: a read-only workspace just never shows it. */
 export const recordDiff = (workspace: string, diff: Diff) => Effect.gen(function* () {
@@ -124,7 +132,8 @@ export const readDiff = (workspace: string) => Effect.gen(function* () {
   return yield* Schema.decodeUnknownEffect(Diff, { onExcessProperty: "error" })(yield* json(text));
 }).pipe(Effect.option, Effect.map(found => found._tag === "Some" ? found.value : undefined));
 
-export const formatDiff = (diff: Diff) => {
+/** `reversed`: the `undeclared` pairs the model has the other way (`diffReading`), listed under their own heading. */
+export const formatDiff = (diff: Diff, reversed: ReadonlySet<string> = new Set()) => {
   const lines = [`pathlight diff · ${diff.base} (${diff.sha.slice(0, 8)}) → working tree · static evidence: imports only`, ""];
   const group = (change: "added" | "removed", heading: string) => {
     const items = diff.relationships.filter(item => item.change === change);
@@ -132,7 +141,12 @@ export const formatDiff = (diff: Diff) => {
   };
   group("added", "Relationships an import backs now and did not before");
   group("removed", "Relationships that lost the imports behind them");
-  if (diff.undeclared.length) lines.push("New imports the model has no relationship for", ...diff.undeclared.map(item => `  ▲ ${item.source} → ${item.target}  ${item.imports} import${item.imports === 1 ? "" : "s"}`));
+  const pairs = (heading: string, items: Diff["undeclared"]) => {
+    if (items.length) lines.push(heading, ...items.map(item => `  ▲ ${item.source} → ${item.target}  ${item.imports} import${item.imports === 1 ? "" : "s"}`));
+  };
+  const turned = (item: Diff["undeclared"][number]) => reversed.has(`${item.source}\0${item.target}`);
+  pairs("New imports the model has no relationship for", diff.undeclared.filter(item => !turned(item)));
+  pairs("New imports against a relationship's direction", diff.undeclared.filter(turned));
   if (!diff.relationships.length && !diff.undeclared.length) lines.push("No change in the relationships the imports support.");
   return `${lines.join("\n")}\n`;
 };

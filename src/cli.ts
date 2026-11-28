@@ -17,7 +17,7 @@ import { draftWorkspace, generatedMarker, journeyIds } from "./draft";
 import { checkAndRecord } from "./stale";
 import { planDrop, planNew, setPlan } from "./plan";
 import { formatRefresh, readRefreshed, readSettings, refreshWorkspace, saveRedraw } from "./refresh";
-import { diffWorkspace, formatDiff, recordDiff } from "./diff";
+import { diffReading, formatDiff, recordDiff } from "./diff";
 import { formatCheck, hasFindings } from "./check";
 import { checkFlows, formatFlows, hasFlowFindings } from "./flows";
 import { setPoint } from "./point";
@@ -222,9 +222,9 @@ try {
       process.stdout.write("cleared" in pointed ? "Pointer cleared.\n" : pointed.written ? `Pointed the viewer at ${pointed.point.element}${pointed.point.view ? ` in ${pointed.point.view}` : ""}${pointed.point.journey ? `, step ${pointed.point.step} of ${pointed.point.journey}` : ""}.\n` : "No viewer is open on this workspace, so nothing was pointed at. Open one with pathlight show or /pathlight:open.\n");
     } else if (command === "diff") {
       if (id) return yield* invalid("diff takes no argument. Use --base REV and --workspace PATH.");
-      const diff = yield* diffWorkspace(values.workspace, values.base);
+      const { diff, reversed } = yield* diffReading(values.workspace, values.base);
       yield* recordDiff(values.workspace, diff);
-      if (!values.quiet) process.stdout.write(values.json ? `${JSON.stringify(diff, null, 2)}\n` : formatDiff(diff));
+      if (!values.quiet) process.stdout.write(values.json ? `${JSON.stringify(diff, null, 2)}\n` : formatDiff(diff, reversed));
     } else if (command === "needs") {
       // The plugins' question before anything that writes: can this binary do what contract N asks? Silent when it can.
       const wanted = Number(id);
